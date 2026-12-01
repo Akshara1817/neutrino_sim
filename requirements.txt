@@ -10,3 +10,6 @@ matplotlib
 fastjet
 aiohttp
 hist
+dash>=3
+scipy
+pyarrow>=14

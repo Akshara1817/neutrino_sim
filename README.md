@@ -88,3 +88,15 @@ The remote dataset must be reachable from the machine running the script. The fi
 - Each track is assigned the selected mass hypothesis, which is `pi+` by default.
 
 These are prototype calculations for the registered track dataset. They are not a Fermi-gas model comparison, a nuclear spectral-function calculation, or an IBD event simulation.
+
+## Unified Dash interface
+
+From the repository root, run the dashboard in the foreground:
+
+```sh
+.venv/bin/python src/dashboard.py
+```
+
+Open http://127.0.0.1:8050 and choose Fermi gas, Spectral function, or Compare models.
+All views share the energy, angle, and separation filters. Download selection saves
+the displayed event subset as Parquet. Press Ctrl+C in the terminal to stop the app.
