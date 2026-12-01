@@ -89,7 +89,7 @@ The remote dataset must be reachable from the machine running the script. The fi
 
 These are prototype calculations for the registered track dataset. They are not a Fermi-gas model comparison, a nuclear spectral-function calculation, or an IBD event simulation.
 
-## Unified Dash interface
+## Unified nuclear model dashboard
 
 From the repository root, run the dashboard in the foreground:
 
@@ -97,6 +97,35 @@ From the repository root, run the dashboard in the foreground:
 .venv/bin/python src/dashboard.py
 ```
 
-Open http://127.0.0.1:8050 and choose Fermi gas, Spectral function, or Compare models.
-All views share the energy, angle, and separation filters. Download selection saves
-the displayed event subset as Parquet. Press Ctrl+C in the terminal to stop the app.
+Open http://127.0.0.1:8050 and choose Fermi gas, Spectral function, Compare models,
+or ML surrogate. The dashboard's nuclear-model views use a supernova-like spectrum
+from 30 to 80 MeV. The separate reactor IBD command-line workflow above continues
+to use the tabulated U-235 spectrum.
+
+The Fermi-gas and spectral-function views generate bound-proton events using the
+corresponding initial-momentum model. The spectral-function view samples the
+provided C-12 table in `data/benhar_c12.csv`. The compare view filters and compares
+generated event samples and exports selected records as Parquet.
+
+The surrogate learns five event-summary quantities from simulated samples across
+antineutrino energy, Fermi momentum, and model choice. Select parameters and choose
+the compute backend, then choose Train and predict to see both model predictions
+and held-out validation errors. Download predictions exports the displayed values
+and validation metrics as CSV. The event views export selected records as Parquet.
+The automatic backend uses CUDA/ROCm, DirectML, or
+Apple MPS when available and falls back to the CPU otherwise. Model fitting uses a
+reduced training sample of 100 accepted events per grid point to shorten first-run
+training; this increases Monte Carlo noise in the surrogate's training targets.
+Event generation itself remains CPU-based. On Windows with an AMD GPU, install the
+optional backend with `python -m pip install -r requirements-gpu-windows.txt` in a
+compatible Windows environment. Microsoft's current DirectML setup guide uses
+Python 3.10 and describes the supported Windows and GPU requirements at
+https://learn.microsoft.com/en-us/windows/ai/directml/pytorch-windows. The dashboard
+does not currently use an NPU backend.
+Validation holds out energy slices from the same simulation grid, then refits on the
+full grid. It measures how well the neural network emulates the generators. It is
+not validation against experimental data or a direct resolution of the NEUT paper's
+limitations. The bound-proton event treatment is a prototype and does not model
+residual-nucleus recoil or a full nuclear final state.
+
+The app runs in the foreground. Press Ctrl+C in the terminal to stop it.

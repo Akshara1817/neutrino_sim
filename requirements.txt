@@ -13,3 +13,5 @@ hist
 dash>=3
 scipy
 pyarrow>=14
+
+scikit-learn

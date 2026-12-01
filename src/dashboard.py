@@ -1,6 +1,7 @@
 """Unified local Dash interface for the model comparison prototypes."""
 from functools import lru_cache
-from pathlib import Path
+import csv
+from io import StringIO
 
 import numpy as np
 import plotly.graph_objects as go
@@ -12,11 +13,14 @@ from plotly.subplots import make_subplots
 
 from fermi_event import generate_events as fermi
 from spectral_event import generate_events as spectral
-from ibd_simulation import Spectrum, load_spectrum
+from kinematics import supernova_spectrum
+from spectral_event import load_spectral_table
+from surrogate import TARGET_NAMES, get_trained_surrogate
 
 MODELS = ["Fermi gas", "Spectral function"]
 COMPARE = "Compare models"
-COUNT = 2000
+SURROGATE = "ML surrogate"
+COUNT = 500
 GREEN, COPPER = "#245843", "#a46135"
 OBSERVABLES = [
     ("positron_kinetic_energy_mev", "Positron energy (MeV)"),
@@ -27,13 +31,14 @@ OBSERVABLES = [
 
 @lru_cache(maxsize=2)
 def sample(model):
-    path = Path("tests/data/u235_spectrum.csv")
-    energies = np.linspace(1.9, 9, 50)
-    spectrum = load_spectrum(path) if path.exists() else Spectrum(energies, np.exp(-energies / 2))
+    spectrum = supernova_spectrum()
     if model == MODELS[0]:
         events = fermi(spectrum, COUNT, k_Fermi=225, E_binding=25, seed=42)
     else:
-        events = spectral(spectrum, COUNT, k_Fermi=225, seed=42)
+        events = spectral(
+            spectrum, COUNT, k_Fermi=225, seed=42,
+            spectral_table=load_spectral_table(),
+        )
     rng = np.random.default_rng(42 + MODELS.index(model))
     directions = rng.normal(size=(COUNT, 3))
     prompt = directions / np.linalg.norm(directions, axis=1)[:, None]
@@ -91,29 +96,52 @@ def distributions(groups):
     return graph(fig)
 
 
-app = Dash(__name__, title="Neutrino Observatory")
+app = Dash(__name__, title="Neutrino Observatory", suppress_callback_exceptions=True)
 controls = [Input("view", "value"), Input("energy", "value"), Input("angle", "value"), Input("distance", "value")]
 app.layout = html.Main([
     html.Header([html.Strong("Neutrino Observatory"), html.Span("Event analysis")]),
     html.H1("Nuclear model explorer"),
     dcc.Tabs(id="view", value=MODELS[0], children=[
         dcc.Tab(label=name, value=name, className="tab", selected_className="active")
-        for name in [*MODELS, COMPARE]]),
+        for name in [*MODELS, COMPARE, SURROGATE]]),
     html.Div(className="workspace", children=[
         html.Aside([html.H2("Event selection"), html.H3("Positron kinetic energy (MeV)"),
-                    dcc.RangeSlider(0, 10, .1, value=[1.5, 8], marks={i:str(i) for i in range(0,11,2)}, id="energy"),
+                    dcc.RangeSlider(0, 80, .5, value=[0, 80], marks={i: str(i) for i in range(0, 81, 20)}, id="energy"),
                     html.H3("Scattering angle · cos(θ)"),
                     dcc.RangeSlider(-1, 1, .05, value=[-1,1], marks={-1:"−1",0:"0",1:"1"}, id="angle"),
                     html.H3("Maximum separation (cm)"),
                     dcc.Slider(10, 300, 10, value=150, marks={10:"10",150:"150",300:"300"}, id="distance"),
-                    html.Button("Download selection", id="export"), dcc.Download(id="file")]),
+                    html.Button("Download selection", id="export"), dcc.Download(id="file"),
+                    dcc.Store(id="surrogate-data", storage_type="memory")]),
         dcc.Loading(html.Section(id="display"), color=GREEN)
     ])
 ])
 
 
-@app.callback(Output("display", "children"), *controls)
+@app.callback(Output("display", "children"), Output("export", "children"), *controls)
 def render(view, energy, angle, distance):
+    if view == SURROGATE:
+        return html.Div(className="surrogate-view", children=[
+            html.P("Predict event-summary statistics from the Fermi-gas or spectral-function simulation."),
+            html.P("This model is trained on simulation outputs over 30–80 MeV and 180–260 MeV/c."),
+            html.Div(className="surrogate-controls", children=[
+                html.Label("Antineutrino energy (MeV)"),
+                dcc.Slider(30, 80, 1, value=55, marks={30: "30", 40: "40", 50: "50", 60: "60", 70: "70", 80: "80"}, id="surrogate-energy"),
+                html.Label("Fermi momentum kF (MeV/c)"),
+                dcc.Slider(180, 260, 5, value=225, marks={180: "180", 200: "200", 225: "225", 240: "240", 260: "260"}, id="surrogate-kf"),
+                html.Label("Compute backend"),
+                dcc.Dropdown(
+                    id="surrogate-backend", clearable=False, value="auto",
+                    options=[{"label": "Automatic", "value": "auto"},
+                             {"label": "CPU", "value": "cpu"},
+                             {"label": "GPU", "value": "gpu"}],
+                ),
+                html.Button("Train and predict", id="surrogate-run", n_clicks=0),
+            ]),
+            html.Small("Run a prediction first, then download its values and validation metrics as CSV."),
+            dcc.Loading(html.Div(id="surrogate-results"), color=GREEN),
+        ]), "Download predictions"
+
     groups = selected(view, energy, angle, distance)
     cards = []
     for model, (events, prompt) in groups.items():
@@ -128,15 +156,109 @@ def render(view, energy, angle, distance):
         rows = [html.Tr([html.Td(label), html.Td(f"{ks[key+'_stat']:.3f}"), html.Td(f"{ks[key+'_pvalue']:.3g}")])
                 for key, label in [("positron_ke","Positron kinetic energy"), ("positron_cost","Positron angle"),
                                    ("neutron_ke","Neutron kinetic energy")]]
-        content += [html.H2("Kinematic distributions"), distributions(groups), html.H2("Sample statistics"),
+        content += [html.H2("Kinematic distributions"), distributions(groups),
+                    html.H2("Sample statistics"),
                     html.Table([html.Thead(html.Tr([html.Th(v) for v in ["Observable","KS statistic","p-value"]])), html.Tbody(rows)]),
                     html.P(f"Positron energy χ² distance  {metrics['chi2_distance_e_ke']:.3f}")]
-    return content
+    return content, "Download selection"
+
+
+@app.callback(
+    Output("surrogate-results", "children"),
+    Output("surrogate-data", "data"),
+    Input("surrogate-run", "n_clicks"),
+    State("surrogate-energy", "value"),
+    State("surrogate-kf", "value"),
+    State("surrogate-backend", "value"),
+    prevent_initial_call=True,
+)
+def predict_with_surrogate(clicks, energy, kf, backend):
+    try:
+        model, metrics = get_trained_surrogate(backend)
+        predictions = {
+            label: model.predict(float(energy), float(kf), label)
+            for label in MODELS
+        }
+    except (OSError, ValueError, RuntimeError) as exc:
+        return html.P(f"Could not train or query the surrogate: {exc}", className="error"), None
+
+    prediction_rows = []
+    for target in TARGET_NAMES:
+        fermi_value = predictions[MODELS[0]][target]
+        spectral_value = predictions[MODELS[1]][target]
+        prediction_rows.append(html.Tr([
+            html.Td(target),
+            html.Td(f"{fermi_value:.4f}"),
+            html.Td(f"{spectral_value:.4f}"),
+            html.Td(f"{spectral_value - fermi_value:+.4f}"),
+        ]))
+
+    validation_rows = [html.Tr([
+        html.Td(target),
+        html.Td(f"{r2:.3f}"),
+        html.Td(f"{mae:.4f}"),
+    ]) for target, r2, mae in zip(TARGET_NAMES, metrics["r2_by_target"], metrics["mae_by_target"])]
+    held_out_text = ", ".join(f"{value:g}" for value in metrics["held_out_energies"])
+    result_view = html.Div(className="surrogate-results", children=[
+        html.H2(f"Predictions at Eν = {float(energy):.1f} MeV, kF = {float(kf):.0f} MeV/c"),
+        html.P(f"Compute backend: {model.backend_name}"),
+        html.Table([
+            html.Thead(html.Tr([html.Th("Predicted quantity"), html.Th("Fermi gas"), html.Th("Spectral function"), html.Th("Spectral − Fermi")])),
+            html.Tbody(prediction_rows),
+        ]),
+        html.H2("Held-out simulator validation"),
+        html.P(f"Validation used energy slices at {held_out_text} MeV. The model was then refit on the full grid."),
+        html.Table([
+            html.Thead(html.Tr([html.Th("Quantity"), html.Th("R²"), html.Th("MAE")])),
+            html.Tbody(validation_rows),
+        ]),
+        html.Small("These scores measure emulation of generated simulation summaries. They do not validate the physics against experimental data."),
+    ])
+
+    export_data = {
+        "energy_mev": float(energy),
+        "fermi_momentum_mev_c": float(kf),
+        "backend": model.backend_name,
+        "predictions": predictions,
+        "r2_by_target": metrics["r2_by_target"].tolist(),
+        "mae_by_target": metrics["mae_by_target"].tolist(),
+        "held_out_energies_mev": metrics["held_out_energies"].tolist(),
+    }
+    return result_view, export_data
 
 
 @app.callback(Output("file", "data"), Input("export", "n_clicks"),
-              *[State(c.component_id, c.component_property) for c in controls], prevent_initial_call=True)
-def download(clicks, view, energy, angle, distance):
+              *[State(c.component_id, c.component_property) for c in controls],
+              State("surrogate-data", "data"), prevent_initial_call=True)
+def download(clicks, view, energy, angle, distance, surrogate_data):
+    if view == SURROGATE:
+        if not surrogate_data:
+            raise PreventUpdate
+        output = StringIO()
+        writer = csv.DictWriter(output, fieldnames=[
+            "energy_mev", "fermi_momentum_mev_c", "compute_backend", "model",
+            "quantity", "prediction", "held_out_r2", "held_out_mae",
+            "validation_energy_slices_mev",
+        ])
+        writer.writeheader()
+        held_out = ";".join(map(str, surrogate_data["held_out_energies_mev"]))
+        for index, target in enumerate(TARGET_NAMES):
+            for model in MODELS:
+                writer.writerow({
+                    "energy_mev": surrogate_data["energy_mev"],
+                    "fermi_momentum_mev_c": surrogate_data["fermi_momentum_mev_c"],
+                    "compute_backend": surrogate_data["backend"],
+                    "model": model,
+                    "quantity": target,
+                    "prediction": surrogate_data["predictions"][model][target],
+                    "held_out_r2": surrogate_data["r2_by_target"][index],
+                    "held_out_mae": surrogate_data["mae_by_target"][index],
+                    "validation_energy_slices_mev": held_out,
+                })
+        return dcc.send_string(
+            output.getvalue(),
+            f"surrogate_E{surrogate_data['energy_mev']:g}_kF{surrogate_data['fermi_momentum_mev_c']:g}.csv",
+        )
     groups = selected(view, energy, angle, distance)
     tables = []
     for model, (events, _) in groups.items():
