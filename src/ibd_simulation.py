@@ -153,6 +153,7 @@ def differential_cross_section_cm2(
     return max(0.0, result)
 
 
+@lru_cache(maxsize=4096)
 def total_cross_section_cm2(neutrino_energy_mev: float) -> float:
     """Numerically integrate the differential cross section over cos(theta)."""
     if neutrino_energy_mev <= IBD_THRESHOLD:
